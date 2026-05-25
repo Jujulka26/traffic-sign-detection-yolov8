@@ -17,10 +17,8 @@ A desktop application for end-to-end traffic sign detection built on [Ultralytic
 
 ## Requirements
 
-- Python: 3.10+
-
 ```bash
-pip install -r requirements.txt
+pip install ultralytics opencv-python pillow pandas numpy scikit-learn matplotlib
 ```
 
 ---
@@ -67,36 +65,3 @@ Then follow the GUI steps in order:
 ├── yolo_dataset/                   # Auto-generated YOLO-format dataset
 └── runs/detect/train2/weights/     # Trained model checkpoint (best.pt)
 ```
-
-## Quickstart
-
-1. Create and activate a virtual environment (recommended):
-
-```bash
-python -m venv .venv
-.\.venv\Scripts\activate
-```
-
-2. Install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-3. Run the application:
-
-```bash
-python Traffic_Road_Sign_Detection.py
-```
-
-Expected: the Tkinter GUI opens; use the steps under **Usage** to preprocess, train, and test.
-
-## Notes
-
-- The repository currently includes `yolov8n.pt` (pre-trained weights). Consider using Git LFS for large model files, or remove the file and provide a download link to keep the repository lightweight.
-- Training reproductions depend on hardware; GPU (CUDA) is strongly recommended for reasonable training times. Default training settings: 50 epochs, 640 px, batch 16 (as used by the GUI).
-- For reproducible installs, pin dependency versions in `requirements.txt`.
-
-## License
-
-This project is released under a permissive license — add a `LICENSE` file to choose a specific license (e.g., MIT, Apache-2.0) or replace this line with your preferred terms.

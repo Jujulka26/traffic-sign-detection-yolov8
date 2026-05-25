@@ -1,7 +1,0 @@
-ultralytics
-opencv-python
-Pillow
-pandas
-numpy
-scikit-learn
-matplotlib
