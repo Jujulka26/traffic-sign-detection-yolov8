@@ -1,468 +1,372 @@
-import os, pandas as pd, tkinter as tk, YOLO_model
-from tkinter import ttk, filedialog, messagebox
-from sklearn.cluster import KMeans
-import matplotlib.pyplot as plt
-from sklearn.model_selection import train_test_split
+"""The window: import the table, prepare it, train, check the scores and test."""
+import os
 import threading
-from PIL import Image, ImageTk
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
 import cv2
+import matplotlib.pyplot as plt
+import pandas as pd
+from PIL import Image, ImageTk
+from sklearn.cluster import KMeans
 from ultralytics import YOLO
 
-def center_window(root, width, height):
-    # Get screen width and height
-    screen_width = root.winfo_screenwidth()
-    screen_height = root.winfo_screenheight()
+import dataset
+import YOLO_model
 
-    # Calculate position x and y coordinates
-    x = (screen_width // 2) - (width // 2)
-    y = (screen_height // 2) - (height // 2)
+SPLITS = ["80:10:10", "85:10:5", "90:10:0", "70:15:15"]
 
-    root.geometry(f"{width}x{height}+{x}+{y}")
 
-def main(root):
-    global file_name, b1, b2, b3, b4, btn_split, btn_train, right_frame, df
+def center_window(window, width, height):
+    x = (window.winfo_screenwidth() - width) // 2
+    y = (window.winfo_screenheight() - height) // 2
+    window.geometry(f"{width}x{height}+{max(x, 0)}+{max(y, 0)}")
 
-    right_frame = None
-    df = pd.DataFrame()
 
-    # ===================== TOP FRAME =====================
-    top_frame = ttk.Frame(root, padding=10)
-    top_frame.pack(side=tk.TOP, fill=tk.X)
-    title_label = ttk.Label(top_frame, text="Traffic Road Sign Recognition", font=("Helvetica", 24, "bold"))
-    title_label.pack()
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.df = pd.DataFrame()
+        self.image_dir = ""
+        self.parts = None  # train, val and test after a split
+        self.tables = {}
 
-    # ===================== LEFT FRAME =====================
-    left_frame = ttk.Frame(root, padding=(20,10))
-    left_frame.pack(side=tk.LEFT, fill=tk.Y)
+        root.title("Traffic Road Sign Recognition")
+        center_window(root, 1250, 575)
 
-    # ----- File Import -----
-    file_frame = ttk.LabelFrame(left_frame, text="File Import", padding=(10,10))
-    file_frame.pack(fill=tk.X, pady=10)
+        # ===================== TOP FRAME =====================
+        top_frame = ttk.Frame(root, padding=10)
+        top_frame.pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(
+            top_frame, text="Traffic Road Sign Recognition", font=("Helvetica", 24, "bold")
+        ).pack()
 
-    top_row = ttk.Frame(file_frame)
-    top_row.pack(fill=tk.X)
+        # ===================== LEFT FRAME =====================
+        left_frame = ttk.Frame(root, padding=(20, 10))
+        left_frame.pack(side=tk.LEFT, fill=tk.Y)
 
-    btn_upload = ttk.Button(top_row, text="Import File", width=20, command=import_file)
-    btn_upload.pack(side=tk.LEFT, padx=5)
+        # ----- File Import -----
+        file_frame = self.section(left_frame, "File Import")
+        self.button(file_frame, "Import File", self.import_file, width=20).pack(side=tk.LEFT, padx=5)
+        self.file_name = tk.StringVar(value="No file selected")
+        ttk.Label(file_frame, textvariable=self.file_name).pack(side=tk.LEFT, padx=10)
 
-    file_name = tk.StringVar(value="No file selected")
-    lbl_file = ttk.Label(top_row, textvariable=file_name)
-    lbl_file.pack(side=tk.LEFT, padx=10)
-
-    # ----- Preprocessing -----
-    preprocess_frame = ttk.LabelFrame(left_frame, text="Preprocessing Controls", padding=(10,10))
-    preprocess_frame.pack(fill=tk.X, pady=10)
-
-    b1 = ttk.Button(preprocess_frame, text="Missing Value Handling", width=25, command=missing_value_handling, state=tk.DISABLED)
-    b2 = ttk.Button(preprocess_frame, text="Scaling", width=25, command=scaling, state=tk.DISABLED)
-    b3 = ttk.Button(preprocess_frame, text="Encoding", width=25, command=encoding, state=tk.DISABLED)
-    b4 = ttk.Button(preprocess_frame, text="K-Mean Clustering", width=25, command=kmeans_clustering, state=tk.DISABLED)
-
-    b1.grid(row=0, column=0, padx=5, pady=5)
-    b2.grid(row=0, column=1, padx=5, pady=5)
-    b3.grid(row=0, column=2, padx=5, pady=5)
-    b4.grid(row=1, column=0, padx=5, pady=5)
-
-    # ----- Train/Test Split -----
-    split_frame = ttk.LabelFrame(left_frame, text="Train / Val / Test Split", padding=(10,10))
-    split_frame.pack(fill=tk.X, pady=10)
-
-    drpdown_split = ttk.Combobox(split_frame, values=["80:10:10", "85:10:5", "90:10:0", "70:15:15"], state="readonly", width=23)
-    drpdown_split.current(0)
-    drpdown_split.pack(side=tk.LEFT, padx=5)
-
-    btn_split = ttk.Button(split_frame, text="Split", width=25, command=lambda: split(drpdown_split.get()), state=tk.DISABLED)
-    btn_split.pack(side=tk.LEFT, padx=5)
-
-    # ----- Model Training -----
-    train_frame = ttk.LabelFrame(left_frame, text="Model Training", padding=(10,10))
-    train_frame.pack(fill=tk.X, pady=10)
-
-    btn_train = ttk.Button(train_frame, text="Start Train", width=25, command=train, state=tk.DISABLED)
-    btn_train.pack(pady=5)
-
-    # ----- Evaluation -----
-    eval_frame = ttk.LabelFrame(left_frame, text="Evaluation", padding=(10,10))
-    eval_frame.pack(fill=tk.X, pady=10)
-
-    btn_metrics = ttk.Button(eval_frame, text="Show Metrics", width=25, command=lambda: YOLO_model.show_metrics(root))
-    btn_graphs = ttk.Button(eval_frame, text="Show Graphs", width=25, command=YOLO_model.show_graphs)
-    btn_test = ttk.Button(eval_frame, text="Test Image", width=25, command=test_image)
-
-    btn_metrics.grid(row=0, column=0, padx=5, pady=5)
-    btn_graphs.grid(row=0, column=1, padx=5, pady=5)
-    btn_test.grid(row=0, column=2, padx=5, pady=5)
-
-    # ===================== RIGHT FRAME =====================
-    right_frame = ttk.Frame(root, padding=(20,10))
-    right_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
-def import_file():
-    filepath = filedialog.askopenfilename(
-        title="Select a file",
-        filetypes=[
-        ("Excel files", "*.xlsx *.xls"),
-        ("CSV files", "*.csv"),
-        ("All Files", "*.*")
+        # ----- Preprocessing -----
+        preprocess_frame = self.section(left_frame, "Preprocessing Controls")
+        self.data_buttons = [
+            self.button(preprocess_frame, "Missing Value Handling", self.missing_value_handling),
+            self.button(preprocess_frame, "Scaling", self.scaling),
+            self.button(preprocess_frame, "Encoding", self.encoding),
+            self.button(preprocess_frame, "K-Means Clustering", self.kmeans_clustering),
         ]
-    )
-    if filepath:
-        file_name.set("File Import: " + os.path.basename(filepath))
-        b1.config(state=tk.NORMAL)
-        b2.config(state=tk.NORMAL)
-        b3.config(state=tk.NORMAL)
-        b4.config(state=tk.NORMAL)
-        read_file(filepath)
+        for number, button in enumerate(self.data_buttons):
+            button.grid(row=number // 3, column=number % 3, padx=5, pady=5)
 
-def read_file(filepath):
-    global df
-    ext = os.path.splitext(filepath)[1].lower()
-    try:
-        if ext in [".xlsx", ".xls"]:
-            df = pd.read_excel(filepath)
-        elif ext == ".csv":
-            df = pd.read_csv(filepath)
+        # ----- Train/Test Split -----
+        split_frame = self.section(left_frame, "Train / Val / Test Split")
+        self.split_choice = ttk.Combobox(split_frame, values=SPLITS, state="readonly", width=23)
+        self.split_choice.current(0)
+        self.split_choice.pack(side=tk.LEFT, padx=5)
+        split_button = self.button(split_frame, "Split", self.split)
+        split_button.pack(side=tk.LEFT, padx=5)
+        self.data_buttons.append(split_button)
+
+        # ----- Model Training -----
+        train_frame = self.section(left_frame, "Model Training")
+        self.train_button = self.button(train_frame, "Start Train", self.train)
+        self.train_button.pack(pady=5)
+
+        # ----- Evaluation -----
+        eval_frame = self.section(left_frame, "Evaluation")
+        for column, (text, command) in enumerate([
+            ("Show Metrics", self.show_metrics),
+            ("Show Graphs", self.show_graphs),
+            ("Test Image", self.test_image),
+        ]):
+            self.button(eval_frame, text, command).grid(row=0, column=column, padx=5, pady=5)
+
+        # ===================== RIGHT FRAME =====================
+        self.right_frame = ttk.Frame(root, padding=(20, 10))
+        self.right_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.enable_buttons()
+
+    # ---------- building blocks ----------
+
+    def section(self, parent, title):
+        frame = ttk.LabelFrame(parent, text=title, padding=(10, 10))
+        frame.pack(fill=tk.X, pady=10)
+        return frame
+
+    def button(self, parent, text, command, width=25):
+        return ttk.Button(parent, text=text, width=width, command=command)
+
+    def enable_buttons(self):
+        for button in self.data_buttons:
+            button.config(state=tk.NORMAL if len(self.df) else tk.DISABLED)
+        self.train_button.config(state=tk.NORMAL if self.parts else tk.DISABLED)
+
+    def show_table(self, slot, title, df):
+        """Shows a table on the right. The same slot is replaced, not repeated."""
+        if slot in self.tables:
+            frame = self.tables[slot]
+            for child in frame.winfo_children():
+                child.destroy()
         else:
-            messagebox.showerror("Error", "Unsupported file format")
+            frame = self.tables[slot] = tk.Frame(self.right_frame)
+            frame.pack(fill=tk.X, pady=5)
+
+        tk.Label(frame, text=title, font=("Arial", 12)).pack(anchor="nw")
+        tree = ttk.Treeview(frame, show="headings", height=5, columns=list(df.columns))
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        tree.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        for column in df.columns:
+            tree.heading(column, text=column)
+            tree.column(column, width=90, anchor="center")
+        for row in df.itertuples(index=False):
+            tree.insert("", "end", values=list(row))
+
+    def show_data(self):
+        missing = int(self.df.isnull().sum().sum())
+        rows, columns = self.df.shape
+        self.show_table("data", f"Missing value: {missing} Row: {rows} Column: {columns}", self.df)
+
+    def in_background(self, title, text, work, done):
+        """Runs slow work without freezing the window, then done(result)."""
+        popup = tk.Toplevel(self.root)
+        popup.title(title)
+        center_window(popup, 300, 120)
+        popup.resizable(False, False)
+        popup.transient(self.root)
+        popup.grab_set()  # Block main window interaction
+        popup.protocol("WM_DELETE_WINDOW", lambda: None)
+        tk.Label(popup, text=f"{text}\nPlease wait ⏳", font=("Arial", 11), pady=10).pack()
+        progress = ttk.Progressbar(popup, mode="indeterminate", length=220)
+        progress.pack(pady=10)
+        progress.start(10)
+
+        outcome = {}
+
+        def run():
+            try:
+                outcome["result"] = work()
+            except Exception as error:
+                outcome["error"] = error
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+
+        # The window may only be touched from here, so look whether it is done
+        def check():
+            if thread.is_alive():
+                self.root.after(100, check)
+                return
+            progress.stop()
+            popup.destroy()
+            if "error" in outcome:
+                messagebox.showerror("Error", f"{title} failed:\n{outcome['error']}")
+            else:
+                done(outcome["result"])
+
+        check()
+
+    # ---------- data ----------
+
+    def import_file(self):
+        path = filedialog.askopenfilename(
+            title="Select a file",
+            filetypes=[
+                ("CSV and Excel files", "*.csv *.xlsx *.xls"),
+                ("All Files", "*.*"),
+            ],
+        )
+        if not path:
             return
-        update_table(df)
-        
-    except Exception as e:
-        messagebox.showerror("Error", f"Failed to read file: {e}")
+        try:
+            self.df = dataset.read_annotations(path)
+        except Exception as error:
+            messagebox.showerror("Error", f"Failed to read file: {error}")
+            return
+        self.image_dir = os.path.join(os.path.dirname(path), "images")
+        self.parts = None
+        self.file_name.set("File Import: " + os.path.basename(path))
+        if "boxes" in self.tables:
+            self.tables.pop("boxes").destroy()
+        self.show_data()
+        self.enable_buttons()
 
-def update_table(df):
-    table_label = tk.Label(right_frame, text=f"Missing value: {df.isnull().sum().sum()} Row: {df.shape[0]} Column: {df.shape[1]} ", font=("Arial", 12))
-    table_label.pack(anchor="nw")
+    def change_data(self, df):
+        self.df = df
+        self.parts = None  # an earlier split no longer fits the data
+        self.enable_buttons()
 
-    tree_frame = tk.Frame(right_frame)
-    tree_frame.pack(fill=tk.X, pady=5)
+    def missing_value_handling(self):
+        if not self.df.isnull().any().any():
+            messagebox.showinfo("Info", "No missing values found.")
+            return
+        self.change_data(dataset.fill_missing_values(self.df))
+        self.show_data()
+        messagebox.showinfo(
+            "Info", "Missing sizes were filled with the average, missing classes with the most common one."
+        )
 
-    tree = ttk.Treeview(tree_frame, show="headings", height=5)
-    tree["columns"] = list(df.columns)
+    def scaling(self):
+        self.change_data(dataset.add_yolo_columns(self.df))
+        self.show_table("boxes", "Bounding Boxes", self.df[dataset.YOLO_COLUMNS])
 
-    # Scrollbar
-    scrollbar = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
-    tree.configure(yscroll=scrollbar.set)
+    def encoding(self):
+        columns = [
+            column for column in self.df.columns
+            if column != "file_name" and not pd.api.types.is_numeric_dtype(self.df[column])
+        ]
+        if not columns:
+            messagebox.showinfo("Info", "No categorical columns need encoding.")
+            return
+        df = self.df.copy()
+        numbers = {name: number for number, name in YOLO_model.class_names.items()}
+        for column in columns:
+            if column == "category" and df[column].isin(numbers).all():
+                df[column] = df[column].map(numbers)  # the model's own class numbers
+            else:
+                df[column] = df[column].astype("category").cat.codes
+        self.change_data(df)
+        self.show_data()
+        messagebox.showinfo("Info", "Encoding applied to categorical columns.")
 
-    scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-    tree.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-    # Insert data into table columns and rows
-    for col in df.columns:
-        tree.heading(col, text=col)
-        tree.column(col, width=90, anchor="center")
-
-    for _, row in df.iterrows():
-        tree.insert("", "end", values=list(row))
-
-def missing_value_handling():
-    btn_split.config(state=tk.NORMAL)
-    # Check for missing values
-    if(df.isnull().sum().sum() > 0):
-        df.fillna(df.mean(), inplace=True)
-        update_table(df)
-        messagebox.showinfo("Info", "Missing values handled by mean imputation.")
-    else:
-        messagebox.showinfo("Info", "No missing values found.")
-
-def scaling():    
-    btn_split.config(state=tk.NORMAL)
-    # Create new YOLO columns
-    df['x_center'] = ((df['x1'] + df['x2']) / 2) / df['width']
-    df['y_center'] = ((df['y1'] + df['y2']) / 2) / df['height']
-    df['w'] = (df['x2'] - df['x1']) / df['width']
-    df['h'] = (df['y2'] - df['y1']) / df['height']
-
-    table_label = tk.Label(right_frame, text=f"Bounding Boxes ", font=("Arial", 12))
-    table_label.pack(anchor="nw")
-    
-    tree_frame = tk.Frame(right_frame)
-    tree_frame.pack(fill=tk.X, pady=5)
-
-    columns = (df.columns[8], df.columns[9], df.columns[10], df.columns[11])
-    tree = ttk.Treeview(tree_frame, columns=columns, show="headings", height=5)
-
-    # Scrollbar
-    scrollbar = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
-    tree.configure(yscroll=scrollbar.set)
-
-    scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-    tree.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-    # Insert data into table columns and rows
-    for col in columns:
-        tree.heading(col, text=col)
-        tree.column(col, width=100,anchor="center")
-
-    for _, row in df.iterrows():
-        tree.insert("", "end", values=(
-            row["x_center"],
-            row["y_center"],
-            row["w"],
-            row["h"]
-        ))
-
-def encoding():
-    btn_split.config(state=tk.NORMAL)
-    # Identify categorical columns excluding 'file_name'
-    categorical_cols = [col for col in df.select_dtypes(include=['object']).columns if col != 'file_name']
-    # If no categorical columns found
-    if len(categorical_cols) == 0:
-        messagebox.showinfo("Info", "No categorical columns need encoding.")
-        return
-    
-    for col in categorical_cols:
-        df[col] = df[col].astype('category').cat.codes
-    update_table(df)
-    messagebox.showinfo("Info", "Encoding applied to categorical columns.")
-
-def kmeans_clustering():
-    btn_split.config(state=tk.NORMAL)
-
-    required_cols = ["x_center", "y_center", "w", "h"]
-    for col in required_cols:
-        if col not in df.columns:
+    def kmeans_clustering(self):
+        if "w" not in self.df.columns:
             messagebox.showerror("Error", "Please apply scaling before clustering.")
             return
+        sizes = self.df[["w", "h"]]
+        if sizes.isnull().any().any():
+            messagebox.showerror("Error", "Please handle the missing values and scale again first.")
+            return
+        clusters = KMeans(n_clusters=min(5, len(sizes)), random_state=42, n_init=10).fit_predict(sizes)
 
-    # Feature selection
-    X = df[["w", "h"]].copy()
+        plt.figure(figsize=(8, 6))
+        points = plt.scatter(sizes["w"], sizes["h"], c=clusters, cmap="tab10", alpha=0.7)
+        plt.xlabel("Bounding Box Width (w)")
+        plt.ylabel("Bounding Box Height (h)")
+        plt.title("K-Means Clustering of Traffic Signs (Width vs Height)")
+        plt.colorbar(points, label="Cluster ID")
+        plt.grid(True)
+        plt.show()
 
-    # Number of clusters
-    k = 5
-    kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
-    df["cluster"] = kmeans.fit_predict(X)
+    def split(self):
+        if self.df[dataset.REQUIRED_COLUMNS].isnull().any().any():
+            messagebox.showerror("Error", "Please handle the missing values first.")
+            return
+        if not pd.api.types.is_numeric_dtype(self.df["category"]):
+            messagebox.showerror("Error", "Please apply encoding first.")
+            return
+        train_share, val_share, test_share = (int(part) / 100 for part in self.split_choice.get().split(":"))
+        df = dataset.add_yolo_columns(self.df)
 
-    # Visualization (w vs h)
-    plt.figure(figsize=(8, 6))
-    scatter = plt.scatter(
-        df["w"],
-        df["h"],
-        c=df["cluster"],
-        cmap="tab10",
-        alpha=0.7
-    )
+        def work():
+            cleaned, skipped = dataset.clean(df, self.image_dir)
+            if cleaned.empty:
+                raise ValueError(f"None of the pictures were found in\n{self.image_dir}")
+            return dataset.split(cleaned, val_share, test_share), skipped
 
-    plt.xlabel("Bounding Box Width (w)")
-    plt.ylabel("Bounding Box Height (h)")
-    plt.title("K-Means Clustering of Traffic Signs (Width vs Height)")
-    plt.colorbar(scatter, label="Cluster ID")
-    plt.legend()
-    plt.grid(True)
-    plt.show()
-
-def split(split_ratio):
-    global train_df, val_df, test_df
-    try:
-        btn_train.config(state=tk.NORMAL)
-        parts = list(map(int, split_ratio.split(":")))
-
-        if len(parts) != 3:
-            raise ValueError("Split must be in Train:Val:Test format")
-
-        train_pct, val_pct, test_pct = parts
-        total = train_pct + val_pct + test_pct
-
-        # Convert to ratios
-        val_ratio = val_pct / total
-        test_ratio = test_pct / total
-
-        # First split: Train vs (Val + Test)
-        train_df, temp_df = train_test_split(
-            df,
-            test_size=(val_ratio + test_ratio),
-            random_state=42
-        )
-
-        # Second split: Val vs Test
-        if test_ratio > 0:
-            val_df, test_df = train_test_split(
-                temp_df,
-                test_size=(test_ratio / (val_ratio + test_ratio)),
-                random_state=42
+        def done(result):
+            self.parts, skipped = result
+            self.enable_buttons()
+            train, val, test = self.parts
+            left_out = "".join(f"\n{reason}: {count}" for reason, count in skipped.items() if count)
+            messagebox.showinfo(
+                "Info",
+                f"Data split completed:\nTrain: {len(train)}\nVal: {len(val)}\nTest: {len(test)}"
+                + (f"\n\nLeft out:{left_out}" if left_out else ""),
             )
-        else:
-            val_df = temp_df  # No test set selected
-            test_df = pd.DataFrame()
 
-        messagebox.showinfo(
-            "Info",
-            f"Data split completed:\n"
-            f"Train: {len(train_df)}\n"
-            f"Val: {len(val_df)}\n"
-            f"Test: {len(test_df)}"
+        self.in_background("Split", "Checking the pictures...", work, done)
+
+    # ---------- model ----------
+
+    def train(self):
+        self.in_background(
+            "Training", "Training model...",
+            lambda: YOLO_model.train(*self.parts, self.image_dir),
+            lambda _: messagebox.showinfo("Success", "YOLO training completed!"),
         )
 
-    except Exception as e:
-        messagebox.showerror("Error", f"Failed to split data: {e}")
+    def show_metrics(self):
+        def done(scores):
+            messagebox.showinfo(
+                "Evaluation Metrics",
+                f"Precision       : {scores['precision']:.4f}\n"
+                f"Recall          : {scores['recall']:.4f}\n"
+                f"F1-score        : {scores['f1']:.4f}\n"
+                f"mAP@0.5         : {scores['map50']:.4f}\n"
+                f"mAP@0.5:0.95    : {scores['map50_95']:.4f}\n\n"
+                f"On {scores['pictures']} pictures of signs the model was not trained on.",
+            )
 
-def train():
-    btn_train.config(state=tk.DISABLED)
-    popup, progress = show_training_popup()
+        self.in_background("Evaluation", "Calculating metrics...", YOLO_model.evaluate, done)
 
-    def run_training():
+    def show_graphs(self):
         try:
-            YOLO_model.start(train_df, val_df, test_df)
-            root.after(0, lambda: training_success(popup, progress))
-        except Exception as e:
-            root.after(0, lambda e=e: training_error(popup, progress, e))
+            history = YOLO_model.training_history()
+        except OSError as error:
+            messagebox.showerror("Error", f"The training results could not be opened:\n{error}")
+            return
+        plt.figure(figsize=(10, 4))
+        for number, (title, label, columns) in enumerate([
+            ("Training Loss", "Loss", {
+                "train/box_loss": "Box Loss", "train/cls_loss": "Class Loss", "train/dfl_loss": "DFL Loss",
+            }),
+            ("Detection Performance (mAP)", "mAP", {
+                "metrics/mAP50(B)": "mAP@0.5", "metrics/mAP50-95(B)": "mAP@0.5:0.95",
+            }),
+        ], start=1):
+            plt.subplot(1, 2, number)
+            for column, name in columns.items():
+                plt.plot(history["epoch"], history[column], label=name)
+            plt.title(title)
+            plt.xlabel("Epoch")
+            plt.ylabel(label)
+            plt.legend()
+        plt.tight_layout()
+        plt.show()
 
-    threading.Thread(target=run_training, daemon=True).start()
+    def test_image(self):
+        path = filedialog.askopenfilename(
+            title="Select an image", filetypes=[("Image files", "*.jpg *.jpeg *.png *.bmp")]
+        )
+        if not path:
+            return
 
-def show_training_popup():
-    popup = tk.Toplevel(root)
-    popup.title("Training YOLOv8 Model")
-    center_window(popup, 300, 120)
-    popup.resizable(False, False)
-    popup.transient(root)
-    popup.grab_set()           # Block main window interaction
+        def work():
+            image = YOLO_model.read_image(path)
+            return image, YOLO_model.detect(YOLO(YOLO_model.weights_path()), image)
 
-    tk.Label(
-        popup,
-        text="Training model...\nPlease wait ⏳",
-        font=("Arial", 11),
-        pady=10
-    ).pack()
+        self.in_background("Test Image", "Looking for signs...", work, self.show_signs)
 
-    progress = ttk.Progressbar(
-        popup,
-        mode="indeterminate",
-        length=220
-    )
-    progress.pack(pady=10)
-    progress.start(10)
+    def show_signs(self, result):
+        image, signs = result
+        # Fit the screen first, so the labels stay readable on tiny and huge pictures
+        height, width = image.shape[:2]
+        scale = min(
+            self.root.winfo_screenwidth() * 0.6 / width, self.root.winfo_screenheight() * 0.6 / height
+        )
+        image = cv2.resize(image, (max(1, round(width * scale)), max(1, round(height * scale))))
+        signs = [{**sign, "box": tuple(round(value * scale) for value in sign["box"])} for sign in signs]
+        drawn = cv2.cvtColor(YOLO_model.draw(image, signs), cv2.COLOR_BGR2RGB)
 
-    # Disable closing
-    popup.protocol("WM_DELETE_WINDOW", lambda: None)
+        window = tk.Toplevel(self.root)
+        window.title("YOLO Detection Result")
+        picture = ImageTk.PhotoImage(Image.fromarray(drawn), master=window)
+        label = tk.Label(window, image=picture)
+        label.image = picture  # keep it, or Tkinter shows an empty box
+        label.pack(pady=10)
+        found = ", ".join(f"{sign['name']} ({sign['confidence'] * 100:.1f}%)" for sign in signs)
+        tk.Label(window, text=found or "No traffic sign found.", font=("Arial", 12), wraplength=drawn.shape[1]).pack()
+        center_window(window, drawn.shape[1] + 120, drawn.shape[0] + 120)
 
-    return popup, progress
 
-def training_success(popup, progress):
-    progress.stop()
-    popup.destroy()
-    btn_train.config(state=tk.NORMAL)
-    messagebox.showinfo("Success", "YOLO training completed!")
-
-def training_error(popup, progress, error):
-    progress.stop()
-    popup.destroy()
-    btn_train.config(state=tk.NORMAL)
-    messagebox.showerror("Error", f"Training failed:\n{error}")
-
-def test_image():
-    # Ask user to select an image
-    filepath = filedialog.askopenfilename(
-        title="Select an image",
-        filetypes=[("Image files", "*.jpg *.jpeg *.png *.bmp")]
-    )
-    if not filepath:
-        return
-
-    # Load YOLO model
-    model = YOLO("runs/detect/train2/weights/best.pt")
-
-    # Load original image
-    img_orig = cv2.imread(filepath)
-    img_orig = cv2.cvtColor(img_orig, cv2.COLOR_BGR2RGB)
-
-    # -----------------------------
-    # Zoom crop function
-    # -----------------------------
-    def zoom_crop(img, zoom):
-        h, w, _ = img.shape
-        new_w = int(w / zoom)
-        new_h = int(h / zoom)
-
-        x1 = (w - new_w) // 2
-        y1 = (h - new_h) // 2
-        x2 = x1 + new_w
-        y2 = y1 + new_h
-
-        crop = img[y1:y2, x1:x2]
-        return crop, (x1, y1)
-
-    # -----------------------------
-    # Progressive zoom detection
-    # -----------------------------
-    zoom_levels = [1.0, 1.5, 2.0]
-    offset = (0, 0)
-    results = None
-
-    for zoom in zoom_levels:
-        if zoom == 1.0:
-            img_detect = img_orig
-            offset = (0, 0)
-        else:
-            img_detect, offset = zoom_crop(img_orig, zoom)
-
-        results = model.predict(img_detect, imgsz=640, conf=0.25)
-
-        if len(results[0].boxes) > 0:
-            break
-
-    # -----------------------------
-    # Draw bounding boxes + labels
-    # -----------------------------
-    img_draw = img_orig.copy()
-
-    if results and len(results[0].boxes) > 0:
-        for box in results[0].boxes:
-            x1, y1, x2, y2 = map(int, box.xyxy[0])
-            cls_id = int(box.cls[0])
-            conf = float(box.conf[0])
-
-            # Map back to original image
-            x1 += offset[0]
-            x2 += offset[0]
-            y1 += offset[1]
-            y2 += offset[1]
-
-            label = f"{model.names[cls_id]} {conf*100:.1f}%"
-
-            # Draw rectangle
-            cv2.rectangle(img_draw, (x1, y1), (x2, y2), (0, 255, 0), 2)
-
-            # Draw label on box
-            cv2.putText(
-                img_draw,
-                label,
-                (x1, max(y1 - 10, 20)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.5,
-                (0, 255, 0),
-                2
-            )
-
-    # -----------------------------
-    # Convert to PIL and resize
-    # -----------------------------
-    im_pil = Image.fromarray(img_draw)
-
-    scale_factor = 1.3
-    w, h = im_pil.size
-    im_pil = im_pil.resize(
-        (int(w * scale_factor), int(h * scale_factor)),
-        Image.LANCZOS
-    )
-
-    # -----------------------------
-    # Tkinter window
-    # -----------------------------
-    win = tk.Toplevel(root)
-    win.title("YOLO Detection Result")
-
-    img_tk = ImageTk.PhotoImage(im_pil)
-    img_label = tk.Label(win, image=img_tk)
-    img_label.image = img_tk
-    img_label.pack(pady=10)
-
-    center_window(win, im_pil.width + 120, im_pil.height + 120)
-
-# Initialize main window
-root = tk.Tk()
-root.title("Mini Project")
-center_window(root, 1250, 575)
-
-# Start application
-main(root)
-root.mainloop()
+if __name__ == "__main__":
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
