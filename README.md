@@ -1,20 +1,33 @@
-# Traffic Sign Detection with YOLOv8
+<div align="center">
 
-A desktop application for end-to-end traffic sign detection built on [Ultralytics YOLOv8](https://github.com/ultralytics/ultralytics) with a Tkinter GUI. Covers the full pipeline — data preprocessing, model training, evaluation, and inference — across 58 traffic sign classes.
+# Traffic Sign Detection
 
----
+**A desktop app that finds and names 58 kinds of traffic signs with YOLOv8**
 
-## Features
+<p>
+  <a href="https://github.com/Jujulka26/traffic-sign-detection-yolov8/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Jujulka26/traffic-sign-detection-yolov8/ci.yml?branch=main&style=flat-square&label=CI"></a>
+  <img alt="Python 3.11" src="https://img.shields.io/badge/Python%203.11-3776AB?style=flat-square&logo=python&logoColor=white">
+  <img alt="PyTorch" src="https://img.shields.io/badge/PyTorch-EE4C2C?style=flat-square&logo=pytorch&logoColor=white">
+  <img alt="YOLOv8" src="https://img.shields.io/badge/YOLOv8-111F68?style=flat-square&logo=ultralytics&logoColor=white">
+  <img alt="OpenCV" src="https://img.shields.io/badge/OpenCV-5C3EE8?style=flat-square&logo=opencv&logoColor=white">
+  <img alt="mAP50 93.2%" src="https://img.shields.io/badge/mAP50%2093.2%25-2E7D32?style=flat-square&logo=&logoColor=white">
+</p>
 
-- Load and preprocess annotated CSV or Excel data (imputation, YOLO coordinate normalisation, encoding)
-- Dataset cleaning: leaves out copied pictures and annotations that belong to another picture
-- K-Means clustering to visualise bounding-box size distribution
-- Configurable train / val / test splits (80/10/10, 85/10/5, 90/10/0, 70/15/15) that never put photos of the same sign in two parts
-- One-click YOLOv8 training in a background thread
-- In-app metrics (precision, recall, F1, mAP@0.5, mAP@0.5:0.95) and training plots
-- Single-image inference with progressive zoom (1×, 1.5×, 2×) for small signs
+<p>
+  <a href="#results">Results</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#dataset">Dataset</a>
+</p>
 
----
+</div>
+
+
+![Eight test pictures with the detected signs](docs/detections.png)
+
+<p align="center"><i>Signs from the test set, which the model did not see in training</i></p>
+
+The app covers the whole path: clean the data, split it, train, measure and test on your own picture. The trained model is included, so you can try it straight away.
 
 ## Results
 
@@ -26,25 +39,28 @@ Measured on 238 pictures of signs the model was not trained on:
 
 In the app, the best guess is right for 227 of these 238 pictures. The test covers 50 of the 58 classes. The other 8 have too few different signs to keep one apart, so all their pictures are used for training.
 
-An earlier version scored 0.995 mAP@0.5. That score was too good to be true: 84% of the test pictures were exact copies of training pictures. **Show Metrics** repeats the measurement above.
+![Loss and mAP during training](docs/training.png)
 
----
+### Why not 99%?
 
-## Requirements
+An earlier version scored 0.995 mAP@0.5. That was too good to be true: 84% of the test pictures were exact copies of training pictures, so the model was tested on what it had memorised.
+
+This version leaves out copies, keeps all photos of the same sign in one part, and was trained again. The new score is lower, and it says how the model does on signs it has never seen. **Show Metrics** in the app repeats the measurement.
+
+## Getting started
 
 ```bash
+git clone https://github.com/Jujulka26/traffic-sign-detection-yolov8.git
+cd traffic-sign-detection-yolov8
 pip install ultralytics opencv-python pillow pandas numpy scikit-learn matplotlib
-```
-
----
-
-## Usage
-
-```bash
 python Traffic_Road_Sign_Detection.py
 ```
 
-Then follow the GUI steps in order:
+**Try the model:** click **Test Image** and choose a picture.
+
+**Train your own:** follow the steps in the window.
+
+![The app window with the imported table](docs/window.png)
 
 1. **Import File** — load `annotations.csv`
 2. **Missing Value Handling → Scaling → Encoding** — preprocess the data
@@ -54,15 +70,23 @@ Then follow the GUI steps in order:
 6. **Show Metrics / Show Graphs** — evaluate the trained model
 7. **Test Image** — run inference on a single image
 
-The trained model is included, so steps 6 and 7 work straight away. After your own training the app uses your newest model.
+The trained model is included, so steps 6 and 7 also work without training. After your own training the app uses your newest model.
 
-### Tests
+## How it works
 
-```bash
-python -m unittest discover tests
+```mermaid
+flowchart LR
+    csv["annotations.csv<br/>and images"] --> clean["Clean<br/>no copies, no wrong sizes"]
+    clean --> group["Group photos<br/>of the same sign"]
+    group --> split["Split<br/>train, val, test"]
+    split --> train["Train<br/>YOLOv8 nano, 224 px"]
+    train --> eval["Measure<br/>on unseen signs"]
+    train --> detect["Detect<br/>zoom 1x, 1.5x, 2x"]
 ```
 
----
+- **No mirrored pictures in training:** a mirrored "turn left" is a "turn right"
+- **Progressive zoom:** if nothing is found, the app looks again closer to the middle, for small signs
+- **K-Means clustering** shows which sign sizes the data has
 
 ## Dataset
 
@@ -75,9 +99,13 @@ python -m unittest discover tests
 | `x1`, `y1`, `x2`, `y2` | Bounding box corners (pixels) |
 | `category` | Class ID (0 – 57) |
 
----
+## Tests
 
-## Project Structure
+```bash
+python -m unittest discover tests
+```
+
+## Project structure
 
 ```
 ├── Traffic_Road_Sign_Detection.py  # The window
