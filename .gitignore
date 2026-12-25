@@ -1,0 +1,7 @@
+__pycache__/
+.venv/
+
+# Made by the app
+/yolo_dataset/
+/runs/
+*.cache

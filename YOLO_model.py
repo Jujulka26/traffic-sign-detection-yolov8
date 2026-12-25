@@ -1,8 +1,24 @@
-import os, shutil, pandas as pd
-import matplotlib.pyplot as plt
+"""Training, evaluation and detection with YOLOv8. No window code in here."""
+import glob
+import os
+import tempfile
+
+import cv2
+import numpy as np
+import pandas as pd
 from ultralytics import YOLO
-from tkinter import messagebox, Toplevel, Label, ttk
-import threading
+
+import dataset
+
+FOLDER = os.path.dirname(os.path.abspath(__file__))
+START_WEIGHTS = os.path.join(FOLDER, "yolov8n.pt")
+DATASET_DIR = os.path.join(FOLDER, "yolo_dataset")
+RUNS_DIR = os.path.join(FOLDER, "runs", "detect")
+SHIPPED_MODEL = os.path.join(FOLDER, "model")  # the trained model in this repo
+
+IMAGE_SIZE = 224  # most pictures are smaller than this
+EPOCHS = 40
+ZOOM_LEVELS = (1.0, 1.5, 2.0)
 
 class_names = {
     0: "speed_limit_5",
@@ -48,9 +64,9 @@ class_names = {
     40: "steep_descent",
     41: "steep_ascent",
     42: "slow",
-    43: "side_road_juction_right",
-    44: "side_road_juction_left",
-    45: "cross_village_juction",
+    43: "side_road_junction_right",
+    44: "side_road_junction_left",
+    45: "cross_village_junction",
     46: "double_curve_right_then_left",
     47: "railway_crossing_ahead_without_barrier",
     48: "roadworks_ahead",
@@ -65,141 +81,117 @@ class_names = {
     57: "security_check"
 }
 
-def start(train_df, val_df, test_df):
-    base_dir = os.path.abspath("yolo_dataset")
-    img_src = "images"
 
-    folders = [
-        f"{base_dir}/images/train",
-        f"{base_dir}/images/val",
-        f"{base_dir}/images/test",
-        f"{base_dir}/labels/train",
-        f"{base_dir}/labels/val",
-        f"{base_dir}/labels/test"
+def model_folder():
+    """The newest finished training on this computer, or the shipped model."""
+    results = glob.glob(os.path.join(RUNS_DIR, "train*", "results.csv"))
+    finished = [
+        os.path.dirname(path)
+        for path in results
+        if os.path.isfile(os.path.join(os.path.dirname(path), "finished"))
     ]
-
-    # Delete folders if they exist
-    for folder in folders:
-        if os.path.exists(folder):
-            shutil.rmtree(folder)
-
-    # Create folders fresh
-    for folder in folders:
-        os.makedirs(folder, exist_ok=True)
-        
-    # Copy images
-    copy_images(train_df, "train", img_src, base_dir)
-    copy_images(val_df, "val", img_src, base_dir)
-    copy_images(test_df, "test", img_src, base_dir)
-
-    # Write labels
-    write_yolo_labels(train_df, f"{base_dir}/labels/train")
-    write_yolo_labels(val_df, f"{base_dir}/labels/val")
-    write_yolo_labels(test_df, f"{base_dir}/labels/test")
-
-    # Create data.yaml
-    yaml_path = os.path.join(base_dir, "data.yaml")
-    with open(yaml_path, "w") as f:
-        f.write(f"train: {os.path.join(base_dir, 'images', 'train')}\n")
-        f.write(f"val: {os.path.join(base_dir, 'images', 'val')}\n")
-        f.write(f"test: {os.path.join(base_dir, 'images', 'test')}\n")
-        f.write(f"nc: {len(class_names)}\n")
-        f.write("names:\n")
-        for k, v in class_names.items():
-            f.write(f"  {k}: {v}\n")
-
-    # Train YOLO
-    model = YOLO("yolov8n.pt")
-    model.train(data=yaml_path, epochs=50, imgsz=640)
-
-def copy_images(df_subset, subset_name, img_src, base_dir):
-    if df_subset.empty:
-        return
-    dst_dir = os.path.join(base_dir, "images", subset_name)
-    os.makedirs(dst_dir, exist_ok=True)
-
-    for _, row in df_subset.iterrows():
-        src = os.path.join(img_src, row["file_name"])
-        dst = os.path.join(dst_dir, row["file_name"])
-        if os.path.exists(src):
-            shutil.copy2(src, dst)
+    return max(finished, key=os.path.getmtime) if finished else SHIPPED_MODEL
 
 
-def write_yolo_labels(df_subset, label_dir):
-    if df_subset.empty:
-        return
-    os.makedirs(label_dir, exist_ok=True)
-    for _, row in df_subset.iterrows():
-        label_path = os.path.join(label_dir, os.path.splitext(row["file_name"])[0] + ".txt")
-        with open(label_path, "w") as f:
-            f.write(f"{int(row['category'])} {row['x_center']} {row['y_center']} {row['w']} {row['h']}\n")
+def weights_path():
+    folder = model_folder()
+    trained = os.path.join(folder, "weights", "best.pt")
+    return trained if os.path.isfile(trained) else os.path.join(folder, "best.pt")
 
 
-def show_metrics(root):
-    popup = Toplevel(root)
-    popup.title("Evaluating...")
-    screen_width = root.winfo_screenwidth()
-    screen_height = root.winfo_screenheight()
-    x = (screen_width // 2) - (300 // 2)
-    y = (screen_height // 2) - (120 // 2)
-    popup.geometry(f"{300}x{120}+{x}+{y}")
-    popup.transient(root)
-    popup.grab_set()  # Block main window interaction
-    Label(popup, text="Calculating metrics...\nPlease wait ⏳", font=("Arial", 12)).pack(pady=20)
-    progress = ttk.Progressbar(popup, mode="indeterminate", length=200)
-    progress.pack(pady=5)
-    progress.start(10)
-    
-    def run_metrics():
-        try:
-            model = YOLO("runs/detect/train2/weights/best.pt")
-            results = model.val(data="yolo_dataset/data.yaml") 
-            
-            precision = results.box.mp 
-            recall = results.box.mr 
-            map50 = results.box.map50 
-            map95 = results.box.map
+def train(train_df, val_df, test_df, image_dir, epochs=EPOCHS):
+    parts = {"train": train_df, "val": val_df, "test": test_df}
+    data_path = dataset.write(parts, image_dir, DATASET_DIR, class_names)
+    model = YOLO(START_WEIGHTS)
+    # fliplr=0: a mirrored "turn left" sign is a "turn right" sign
+    model.train(
+        data=data_path, epochs=epochs, imgsz=IMAGE_SIZE, batch=16,
+        fliplr=0, seed=42, workers=0, project=RUNS_DIR, name="train",
+    )
+    # Remembers which pictures were kept apart, so the scores stay fair later
+    folder = str(model.trainer.save_dir)
+    split = pd.concat(rows.assign(part=name) for name, rows in parts.items() if len(rows))
+    split["image_dir"] = os.path.abspath(image_dir)
+    split.to_csv(os.path.join(folder, "split.csv"), index=False)
+    # Only a training that reached the end replaces the model in use
+    open(os.path.join(folder, "finished"), "w").close()
 
-            f1 = 2 * (precision * recall) / (precision + recall + 1e-6)
 
-            # Close popup and show results
-            root.after(0, lambda: popup.destroy())
-            root.after(0, lambda: messagebox.showinfo(
-                "Evaluation Metrics",
-                f"Precision       : {precision:.4f}\n"
-                f"Recall          : {recall:.4f}\n"
-                f"F1-score        : {f1:.4f}\n"
-                f"mAP@0.5         : {map50:.4f}\n"
-                f"mAP@0.5:0.95    : {map95:.4f}"
-            ))
-        except Exception as e:
-            root.after(0, lambda: popup.destroy())
-            root.after(0, lambda: messagebox.showerror("Error", f"Failed to evaluate metrics:\n{e}"))
+def evaluate():
+    """Scores the model on the pictures that were kept apart from its training."""
+    split = pd.read_csv(os.path.join(model_folder(), "split.csv"))
+    part = "test" if (split["part"] == "test").any() else "val"
+    rows = split[split["part"] == part]
+    image_dir = os.path.join(FOLDER, "images")
+    if "image_dir" in split.columns:
+        image_dir = split["image_dir"].iloc[0]
 
-    threading.Thread(target=run_metrics, daemon=True).start()
-def show_graphs():
-    df = pd.read_csv("runs/detect/train2/results.csv")
+    with tempfile.TemporaryDirectory() as folder:
+        parts = {"train": rows.head(0), "val": rows, "test": rows.head(0)}
+        data_path = dataset.write(parts, image_dir, folder, class_names)
+        box = YOLO(weights_path()).val(
+            data=data_path, imgsz=IMAGE_SIZE, workers=0, project=RUNS_DIR,
+            name="val", exist_ok=True, verbose=False,
+        ).box
+    precision, recall = float(box.mp), float(box.mr)
+    return {
+        "pictures": len(rows),
+        "precision": precision,
+        "recall": recall,
+        "f1": 2 * precision * recall / (precision + recall) if precision + recall else 0.0,
+        "map50": float(box.map50),
+        "map50_95": float(box.map),
+    }
 
-    plt.figure(figsize=(10, 4))
 
-    # Loss
-    plt.subplot(1, 2, 1)
-    plt.plot(df["train/box_loss"], label="Box Loss")
-    plt.plot(df["train/cls_loss"], label="Class Loss")
-    plt.plot(df["train/dfl_loss"], label="DFL Loss")
-    plt.title("Training Loss")
-    plt.xlabel("Epoch")
-    plt.ylabel("Loss")
-    plt.legend()
+def training_history():
+    df = pd.read_csv(os.path.join(model_folder(), "results.csv"))
+    return df.rename(columns=str.strip)
 
-    # mAP
-    plt.subplot(1, 2, 2)
-    plt.plot(df["metrics/mAP50(B)"], label="mAP@0.5")
-    plt.plot(df["metrics/mAP50-95(B)"], label="mAP@0.5:0.95")
-    plt.title("Detection Performance (mAP)")
-    plt.xlabel("Epoch")
-    plt.ylabel("mAP")
-    plt.legend()
 
-    plt.tight_layout()
-    plt.show()
+def read_image(path):
+    """cv2.imread cannot open paths with letters such as é or 路 on Windows."""
+    image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError("This file is not a picture that can be opened.")
+    return image
+
+
+def zoom_crop(image, zoom):
+    """The middle of the picture, and where it starts."""
+    height, width = image.shape[:2]
+    new_width, new_height = int(width / zoom), int(height / zoom)
+    x, y = (width - new_width) // 2, (height - new_height) // 2
+    return image[y:y + new_height, x:x + new_width], (x, y)
+
+
+def detect(model, image):
+    """Finds signs. Zooms in on the middle when nothing is found at first."""
+    for zoom in ZOOM_LEVELS:
+        crop, (left, top) = zoom_crop(image, zoom)
+        boxes = model.predict(crop, imgsz=IMAGE_SIZE, conf=0.25, verbose=False)[0].boxes
+        if len(boxes):
+            return [
+                {
+                    "name": class_names[int(box.cls[0])],
+                    "confidence": float(box.conf[0]),
+                    "box": (
+                        int(box.xyxy[0][0]) + left, int(box.xyxy[0][1]) + top,
+                        int(box.xyxy[0][2]) + left, int(box.xyxy[0][3]) + top,
+                    ),
+                }
+                for box in boxes
+            ]
+    return []
+
+
+def draw(image, signs):
+    image = image.copy()
+    for sign in signs:
+        x1, y1, x2, y2 = sign["box"]
+        cv2.rectangle(image, (x1, y1), (x2, y2), (0, 255, 0), 2)
+        cv2.putText(
+            image, f"{sign['name']} {sign['confidence'] * 100:.1f}%", (x1, max(y1 - 10, 20)),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2,
+        )
+    return image
